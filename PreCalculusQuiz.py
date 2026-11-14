@@ -33,7 +33,7 @@ with st.sidebar:
         show_calculator()
 
 # --- 4. LOAD DATA ---
-@st.cache_data
+@st.cache_data(ttl=60)
 def load_data():
     df_q = pd.read_excel("PreCalculusQuiz.xlsx", sheet_name="Sheet1").fillna("")
     
