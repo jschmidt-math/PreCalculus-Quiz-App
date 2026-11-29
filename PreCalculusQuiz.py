@@ -1,7 +1,7 @@
 import streamlit as st
 import pandas as pd
 import os
-from datetime import datetime
+from datetime import datetime, timezone
 from supabase import create_client
 
 # --- 1. CONFIGURATION & SUPABASE SETUP ---
@@ -52,6 +52,35 @@ def load_data():
 # Unpack questions and quiz title
 df_questions, QUIZ_TITLE = load_data()
 
+# --- 5. LIVE PROGRESS SYNC HELPER ---
+def sync_live_progress(current_q_label="Started Quiz", status="In Progress"):
+    s_id = st.session_state.get("student_id_input", "").strip()
+    s_name = st.session_state.get("student_name_input", "").strip()
+    
+    if not s_id:
+        return  # Wait until student enters their ID
+        
+    # Count how many questions currently have a selected answer in session_state
+    answered_count = 0
+    for idx, r in df_questions.iterrows():
+        qid = r.get('ID', idx + 1)
+        if st.session_state.get(f"q{qid}_{idx}") is not None:
+            answered_count += 1
+            
+    try:
+        supabase.table("Live-Progress").upsert({
+            "Student_ID": s_id,
+            "Student_Name": s_name if s_name else "Unknown",
+            "Quiz_Title": QUIZ_TITLE,
+            "Current_Question": current_q_label,
+            "Answered_Count": answered_count,
+            "Total_Questions": len(df_questions),
+            "Status": status,
+            "Updated_At": datetime.now(timezone.utc).isoformat()
+        }).execute()
+    except Exception:
+        pass  # Fail silently so a network blip never interrupts a student's test
+
 # ==============================================================================
 # MODE 1: STUDENT QUIZ MODE
 # ==============================================================================
@@ -59,43 +88,59 @@ if app_mode == "Take Quiz":
     st.title(f"🎓 {QUIZ_TITLE}")
 
     if not st.session_state.submitted:
-        with st.form("quiz_form"):
-            col_name, col_id = st.columns(2)
-            with col_name:
-                student_name = st.text_input("Student Name")
-            with col_id:
-                student_id = st.text_input("Student ID Number")
-                
+        col_name, col_id = st.columns(2)
+        with col_name:
+            student_name = st.text_input(
+                "Student Name",
+                key="student_name_input",
+                on_change=sync_live_progress,
+                args=("Entered Info",)
+            )
+        with col_id:
+            student_id = st.text_input(
+                "Student ID Number",
+                key="student_id_input",
+                on_change=sync_live_progress,
+                args=("Entered Info",)
+            )
+            
+        st.divider()
+        student_answers = {}
+
+        for index, row in df_questions.iterrows():
+            q_id = row.get('ID', index + 1)
+            st.write(f"### Question {q_id}")
+            
+            q_text = str(row['Question'])
+            st.markdown(q_text)
+            
+            # --- Image Rendering Logic ---
+            image_val = str(row.get('Image', '')).strip()
+            if image_val and image_val.lower() != 'none' and image_val.lower() != 'nan':
+                if os.path.exists(image_val):
+                    st.image(image_val, use_container_width=True)
+                else:
+                    st.warning(f"⚠️ Image path not found on server: `{image_val}`")
+
+            # --- Answer Options Logic ---
+            possible_cols = ["Option_A", "Option_B", "Option_C", "Option_D", "Option_E", "Option_F"]
+            active_options = {col.split("_")[1]: row[col] for col in possible_cols if col in row and str(row[col]).strip() != ""}
+            
+            options_display = [f"{k}) {v}" for k, v in active_options.items()]
+            
+            # Unique key using both Q ID and iteration index + live progress callback
+            ans_raw = st.radio(
+                f"Select for Q{q_id}:",
+                options_display,
+                key=f"q{q_id}_{index}",
+                index=None,
+                on_change=sync_live_progress,
+                args=(f"Question {q_id}",)
+            )
+            student_answers[f"Q{q_id}"] = ans_raw[0] if ans_raw else None
             st.divider()
-            student_answers = {}
 
-            for index, row in df_questions.iterrows():
-                q_id = row.get('ID', index + 1)
-                st.write(f"### Question {q_id}")
-                
-                q_text = str(row['Question'])
-                st.markdown(q_text)
-                
-                # --- Image Rendering Logic ---
-                image_val = str(row.get('Image', '')).strip()
-                if image_val and image_val.lower() != 'none' and image_val.lower() != 'nan':
-                    if os.path.exists(image_val):
-                        st.image(image_val, use_container_width=True)
-                    else:
-                        st.warning(f"⚠️ Image path not found on server: `{image_val}`")
-
-                # --- Answer Options Logic ---
-                possible_cols = ["Option_A", "Option_B", "Option_C", "Option_D", "Option_E", "Option_F"]
-                active_options = {col.split("_")[1]: row[col] for col in possible_cols if col in row and str(row[col]).strip() != ""}
-                
-                options_display = [f"{k}) {v}" for k, v in active_options.items()]
-                
-                # Unique key using both Q ID and iteration index
-                ans_raw = st.radio(f"Select for Q{q_id}:", options_display, key=f"q{q_id}_{index}", index=None)
-                student_answers[f"Q{q_id}"] = ans_raw[0] if ans_raw else None
-                st.divider()
-
-            submitted_button = st.form_submit_button("Submit Exit Ticket")
+        submitted_button = st.button("Submit Exit Ticket", type="primary")
 
         if submitted_button:
             if not student_name or not student_id or None in student_answers.values():
@@ -152,6 +197,7 @@ if app_mode == "Take Quiz":
                 
                 try:
                     supabase.table("PreCalculus-Quiz-Submissions").insert(submission_record).execute()
+                    sync_live_progress(current_q_label="Completed", status="Submitted")
                     st.session_state.submitted = True
                     st.rerun()
                 except Exception as e:
@@ -195,15 +241,59 @@ elif app_mode == "Teacher Admin":
             else:
                 st.error("Incorrect password.")
     else:
-        col_refresh, col_logout = st.columns([1, 1])
+        col_refresh, col_clear, col_logout = st.columns([1, 1, 1])
         with col_refresh:
             if st.button("🔄 Refresh Data"):
                 st.rerun()
+        with col_clear:
+            if st.button("🧹 Clear Live Board"):
+                try:
+                    supabase.table("Live-Progress").delete().eq("Quiz_Title", QUIZ_TITLE).execute()
+                    st.success("Live progress cleared!")
+                except Exception as e:
+                    st.error(f"Could not clear live board: {e}")
         with col_logout:
             if st.button("🚪 Logout"):
                 st.session_state.admin_authenticated = False
                 st.rerun()
 
+        st.divider()
+
+        # --- LIVE CLASSROOM MONITOR (AUTO-REFRESHES EVERY 5 SECONDS) ---
+        @st.fragment(run_every="5s")
+        def live_classroom_monitor():
+            st.subheader(f"📡 Live Classroom Monitor — {QUIZ_TITLE}")
+            try:
+                live_res = (
+                    supabase.table("Live-Progress")
+                    .select("*")
+                    .eq("Quiz_Title", QUIZ_TITLE)
+                    .order("Updated_At", desc=True)
+                    .execute()
+                )
+                if live_res.data:
+                    live_df = pd.DataFrame(live_res.data)
+                    live_df["Progress"] = (
+                        live_df["Answered_Count"].astype(str) + " / " + live_df["Total_Questions"].astype(str)
+                    )
+                    
+                    c1, c2 = st.columns(2)
+                    in_prog = len(live_df[live_df["Status"] == "In Progress"])
+                    done = len(live_df[live_df["Status"] == "Submitted"])
+                    c1.metric("Active Students", in_prog)
+                    c2.metric("Submitted", done)
+
+                    display_cols = ["Student_Name", "Student_ID", "Status", "Current_Question", "Progress"]
+                    st.dataframe(live_df[display_cols], use_container_width=True, hide_index=True)
+                else:
+                    st.info("Waiting for students to start...")
+            except Exception as e:
+                st.warning(f"Live monitor paused: {e}")
+
+        live_classroom_monitor()
+        st.divider()
+
+        # --- FINAL SUBMISSIONS LOG ---
         try:
             response = supabase.table("PreCalculus-Quiz-Submissions").select("*").execute()
             records = response.data
