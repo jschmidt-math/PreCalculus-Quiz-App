@@ -11,6 +11,31 @@ ADMIN_PASSWORD = st.secrets["ADMIN_PASSWORD"]
 
 supabase = create_client(SUPABASE_URL, SUPABASE_KEY)
 
+# --- ANTI-CHEAT: DISABLE RIGHT-CLICK & TEXT SELECTION ---
+st.markdown(
+    """
+    <style>
+    /* Prevent text highlighting on quiz questions and options */
+    .stMarkdown, .stRadio label, p, h1, h2, h3 {
+        -webkit-user-select: none;
+        -moz-user-select: none;
+        -ms-user-select: none;
+        user-select: none;
+    }
+    /* Prevent dragging images */
+    img {
+        pointer-events: none;
+        -webkit-user-drag: none;
+    }
+    </style>
+    <script>
+    // Disable right-click context menu inside the app
+    document.addEventListener('contextmenu', event => event.preventDefault());
+    </script>
+    """,
+    unsafe_allow_html=True
+)
+
 # --- 2. SESSION STATE INITIALIZATION ---
 if "submitted" not in st.session_state:
     st.session_state.submitted = False
